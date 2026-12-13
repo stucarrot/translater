@@ -139,6 +139,8 @@
     flex:1; min-width:64px; text-align:center; padding:6px 4px; border-radius:7px; border:1px solid var(--border);
     background: var(--bg-panel); color: var(--text-dim); font-size:11px; cursor:pointer; transition: all .12s;
   }
+  .type-btn{ flex:1; text-align:center; font-size:12px; font-weight:600; padding:7px 4px; border-radius:7px; border:1px solid var(--border); cursor:pointer; color:var(--text-dim); }
+  .type-btn.active{ border-color: var(--accent); color: var(--accent); background: rgba(201,106,31,0.08); }
   .pos-btn.active{ border-color: var(--accent); color: var(--accent); background: rgba(201,106,31,0.08); }
   .position-row.disabled .pos-btn{ opacity:.4; cursor:not-allowed; pointer-events:none; }
   .merge-badge{ font-family: var(--mono); font-size:9.5px; color: var(--accent2); background: rgba(15,122,109,0.1); border:1px solid rgba(15,122,109,0.3); border-radius:12px; padding:1px 7px; margin-left:6px; }
@@ -636,7 +638,11 @@ function newSlot(seed){
     source: seed?seed.source:'auto',
     target: seed?seed.target:'ko',
     position: seed?seed.position:'below',
-    glossary: seed?(seed.glossary||''):''
+    glossary: seed?(seed.glossary||''):'',
+    type: seed?(seed.type||'translate'):'translate',
+    topOn: seed&&seed.topOn!==undefined ? seed.topOn : studyOpts.topOn,
+    topLang: seed&&seed.topLang ? seed.topLang : studyOpts.topLang,
+    topPos: seed&&seed.topPos ? seed.topPos : studyOpts.topPos
   };
 }
 
@@ -779,7 +785,7 @@ function renderFileBlockList(){
     const div = document.createElement('div');
     div.className = 'file-block' + (f.id===selectedFileId ? ' selected' : '');
     const countText = f.parseError ? `<span style="color:var(--danger)">${escapeHtml(f.parseError)}</span>` : (f.blocks ? `${f.blocks.length}개 블록` : '분석 중...');
-    const chips = f.slots.map(s=> `<span class="lang-chip">${langName(s.target)}</span>`).join('');
+    const chips = f.slots.map(s=> `<span class="lang-chip">${slotLabel(f,s)}</span>`).join('');
     div.innerHTML = `
       <div class="fb-top">
         <span class="ext-tag">${f.ext}</span>
@@ -868,7 +874,7 @@ function renderSettings(){
 
   const heading = document.createElement('div');
   heading.className = 'section-heading';
-  heading.textContent = '번역 언어 슬롯';
+  heading.textContent = isSubExt(f) ? '작업 슬롯' : '번역 언어 슬롯';
   panel.appendChild(heading);
 
   const slotContainer = document.createElement('div');
@@ -877,7 +883,7 @@ function renderSettings(){
 
   const addBtn = document.createElement('div');
   addBtn.className = 'add-lang-btn';
-  addBtn.textContent = '+ 번역 언어 추가';
+  addBtn.textContent = isSubExt(f) ? '+ 슬롯 추가' : '+ 번역 언어 추가';
   addBtn.addEventListener('click', ()=>{
     const last = f.slots[f.slots.length-1];
     f.slots.push(newSlot(last));
@@ -888,7 +894,7 @@ function renderSettings(){
 
   // 🆕 여러 번역어를 한 파일에 합치기: 슬롯이 2개 이상일 때만 노출.
   // 켜면 "원어-번역어1-번역어2..." 순서로 한 파일에 전부 쌓아서 출력 파일 1개만 만든다.
-  if (f.slots.length > 1){
+  if (f.slots.filter(s=>!isStudySlot(f,s)).length > 1){
     const mergeRow = document.createElement('div');
     mergeRow.className = 'toggle-row';
     mergeRow.innerHTML = `
@@ -917,10 +923,11 @@ function renderSettings(){
 
 function renderSlotCards(container, f){
   container.innerHTML = '';
-  const mergeMode = f.mergeLangs && f.slots.length > 1;
+  const mergeMode = f.mergeLangs && f.slots.filter(s=>!isStudySlot(f,s)).length > 1;
   f.slots.forEach((slot, idx)=>{
     const card = document.createElement('div');
     card.className = 'slot-card';
+    const study = isStudySlot(f, slot);
     const sourceOpts = SOURCE_LANGS.map(([c,n])=>`<option value="${c}" ${slot.source===c?'selected':''}>${n}</option>`).join('');
     const targetOpts = LANGS.map(([c,n])=>`<option value="${c}" ${slot.target===c?'selected':''}>${n}</option>`).join('');
     card.innerHTML = `
@@ -944,12 +951,13 @@ function renderSlotCards(container, f){
         ${f.slots.length>1 ? '<button class="slot-remove">삭제</button>' : ''}
       </div>
     `;
-    card.querySelector('.glossary-input').addEventListener('input', e=>{ slot.glossary = e.target.value; });
-    card.querySelector('.src-select').addEventListener('change', e=>{
+    if (study) card.innerHTML = studySlotHtml(f, slot, idx);
+    card.querySelector('.glossary-input')?.addEventListener('input', e=>{ slot.glossary = e.target.value; });
+    card.querySelector('.src-select')?.addEventListener('change', e=>{
       slot.source = e.target.value;
       renderSlotCards(container, f);
     });
-    card.querySelector('.tgt-select').addEventListener('change', e=>{ slot.target = e.target.value; renderFileBlockList(); });
+    card.querySelector('.tgt-select')?.addEventListener('change', e=>{ slot.target = e.target.value; renderFileBlockList(); });
     card.querySelectorAll('.pos-btn').forEach(btn=>{
       btn.addEventListener('click', ()=>{
         slot.position = btn.dataset.pos;
@@ -960,13 +968,13 @@ function renderSlotCards(container, f){
     const rmBtn = card.querySelector('.slot-remove');
     if (rmBtn) rmBtn.addEventListener('click', ()=>{
       f.slots = f.slots.filter(s=>s.id!==slot.id);
-      if (f.slots.length <= 1) f.mergeLangs = false;
+      if (f.slots.filter(s=>!isStudySlot(f,s)).length <= 1) f.mergeLangs = false;
       renderFileBlockList(); renderSettings();
     });
     card.querySelector('.slot-apply-all').addEventListener('click', ()=>{
-      const others = uploadedFiles.filter(x=>x.id!==f.id);
+      const others = uploadedFiles.filter(x=>x.id!==f.id && (!study || isSubExt(x)));
       if (!others.length){ alert('적용할 다른 파일이 없습니다 (업로드된 파일이 이것 하나뿐이에요).'); return; }
-      const label = `${langName(slot.source)} → ${langName(slot.target)}`;
+      const label = study ? slotLabel(f, slot) : `${langName(slot.source)} → ${langName(slot.target)}`;
       if (!confirm(`이 슬롯 설정(${label}, 위치/용어고정 포함)을 업로드된 다른 파일 ${others.length}개의 ${idx+1}번째 슬롯에도 동일하게 적용할까요?\n(해당 파일의 ${idx+1}번째 슬롯 설정은 덮어써집니다.)`)) return;
       others.forEach(otherF=>{
         while (otherF.slots.length <= idx) otherF.slots.push(newSlot(slot));
@@ -977,7 +985,10 @@ function renderSlotCards(container, f){
       renderFileBlockList();
       alert(`${others.length}개 파일에 적용 완료했습니다.`);
     });
+    if (isSubExt(f)) addSlotTypeRow(card, f, slot);
+    if (study) bindStudySlot(card, f, slot, container);
     container.appendChild(card);
+    if (study) showLexStatus();
   });
 }
 
@@ -995,7 +1006,7 @@ function parseSRT(raw){
     if (!timeLine) return;
     const id = 'b'+i;
     entries.push({id, index: idx, time: timeLine, text});
-    if (text) blocks.push({id, text});
+    if (text) blocks.push({id, text, time: timeLine});
   });
   return {
     blocks,
@@ -1011,6 +1022,15 @@ function parseSRT(raw){
         return `${e.index}\n${e.time}\n${textBlock}`;
       });
       return { content: out.join('\n\n')+'\n', isBinary:false };
+    },
+    // 🆕 단어 학습: main=블록id→아래에 보일 전체 텍스트, top=블록id→화면 맨 위 번역({\an8})
+    rebuildStudy: (main, top) => {
+      const out = [];
+      entries.forEach(e=>{
+        if (top[e.id]) out.push(`${out.length+1}\n${e.time}\n{\\an8}${top[e.id].trim()}`);
+        out.push(`${out.length+1}\n${e.time}\n${main[e.id]!==undefined ? main[e.id] : e.text}`);
+      });
+      return out.join('\n\n')+'\n';
     },
     // 🆕 여러 언어를 한 파일에 합치기: transList = [{target, translations}, ...] 슬롯 순서대로.
     // 위치 설정과 무관하게 항상 "원문 → 번역어1 → 번역어2 ..." 순으로 쌓는다.
@@ -1046,7 +1066,7 @@ function parseVTT(raw){
     const text = textLines.join('\n').trim();
     const id = 'b'+i;
     entries.push({id, cueId, timeLine, text});
-    if (text) blocks.push({id, text});
+    if (text) blocks.push({id, text, time: timeLine});
   });
   return {
     blocks,
@@ -1063,6 +1083,15 @@ function parseVTT(raw){
         return `${idLine}${e.timeLine}\n${textBlock}`;
       }).join('\n\n');
       return { content: 'WEBVTT\n\n'+body+'\n', isBinary:false };
+    },
+    rebuildStudy: (main, top) => {
+      const out = [];
+      entries.forEach(e=>{
+        const tm = /^\s*(\S+\s*-->\s*\S+)/.exec(e.timeLine);
+        if (top[e.id] && tm) out.push(`${tm[1]} line:0\n${top[e.id].trim()}`);
+        out.push(`${e.cueId ? e.cueId+'\n' : ''}${e.timeLine}\n${main[e.id]!==undefined ? main[e.id] : e.text}`);
+      });
+      return 'WEBVTT\n\n'+out.join('\n\n')+'\n';
     },
     rebuildMulti: async (transList) => {
       const body = entries.map(e=>{
@@ -2459,19 +2488,47 @@ async function cacheGetMany(keys){
 async function cacheSetMany(entries){ // [[key, value], ...]
   const db = await openCacheDB();
   if (!db || !entries.length) return;
-  try{
-    const tx = db.transaction(CACHE_STORE, 'readwrite');
-    const store = tx.objectStore(CACHE_STORE);
-    entries.forEach(([k,v]) => store.put(v,k));
-  } catch(e){ /* 캐시 쓰기 실패는 무시 — 캐시는 있으면 좋은 기능이지 필수 기능이 아님 */ }
+  // 🆕 트랜잭션이 실제로 끝날 때까지 기다린다(예전엔 put만 걸어두고 바로 반환해서, 직후에 탭을 닫으면 유실 가능).
+  return new Promise(resolve => {
+    try{
+      const tx = db.transaction(CACHE_STORE, 'readwrite');
+      const store = tx.objectStore(CACHE_STORE);
+      entries.forEach(([k,v]) => store.put(v,k));
+      tx.oncomplete = () => resolve();
+      tx.onerror = tx.onabort = () => resolve(); // 캐시 쓰기 실패는 무시 — 캐시는 있으면 좋은 기능이지 필수 기능이 아님
+    } catch(e){ resolve(); }
+  });
 }
 async function cacheClear(){
+  _cachePending = []; // 🆕 아직 저장 안 된 대기분도 같이 비움
   const db = await openCacheDB();
   if (!db) return;
   try{
     const tx = db.transaction(CACHE_STORE, 'readwrite');
     tx.objectStore(CACHE_STORE).clear();
   } catch(e){}
+}
+
+/* 🆕 증분 저장: 번역이 한 건 끝날 때마다 __cacheAdd 로 넣고, 50건이 모이면 바로 IndexedDB 에 쓴다.
+   예전엔 translateBlocks / translateBlocksIndividual 이 "전부 끝난 뒤 한 번에" 저장해서, 책 한 권을 돌리다
+   탭이 닫히거나 브라우저가 죽으면 그때까지의 번역이 전부 사라졌다. 이제는 최대 49건만 잃는다.
+   IndexedDB put 은 새 항목만 쓰므로(파일 전체 재작성 아님) 캐시가 커져도 저장 비용이 늘지 않는다.
+   저장은 _cacheChain 으로 직렬화되고, 끝날 때 __cacheFlush() 를 await 하면 남은 것까지 확정된다.
+   (CLI 버전은 이 두 함수를 파일 기반 구현으로 덮어쓴다.) */
+let _cachePending = [];
+let _cacheChain = Promise.resolve();
+function __cacheAdd(entry){ // entry = [key, finalText]
+  _cachePending.push(entry);
+  if (_cachePending.length >= 50) __cacheFlush();
+}
+function __cacheFlush(){
+  if (!_cachePending.length) return _cacheChain;
+  const batch = _cachePending; _cachePending = [];
+  _cacheChain = _cacheChain.then(() => cacheSetMany(batch)).catch(()=>{});
+  return _cacheChain;
+}
+if (typeof window !== 'undefined' && window.addEventListener){
+  window.addEventListener('pagehide', ()=>{ __cacheFlush(); }); // 탭을 닫는 순간에도 대기 중인 것을 최대한 저장
 }
 
 /* 🆕 이번 대화: '합니다체' → '하다체' 실험적 후처리 (advancedOpts.narrativeStyle, 문서 전용)
@@ -2567,7 +2624,6 @@ async function translateBlocks(blocks, sourceLang, targetLang, onProgress, chunk
   // 🆕 4) 영속 캐시(IndexedDB)에서 이미 번역된 블록은 먼저 채워넣고, 나머지만 실제 번역 대상으로 좁힌다.
   //    문맥 윈도우는 "번역이 필요한 블록들" 기준으로 다시 짜여지므로, 캐시에 있던 블록은 옆 블록의
   //    문맥 재료로는 더 이상 쓰이지 않는다(반복되는 짧은 대사가 캐시 히트되는 경우가 많아 영향 적음).
-  const newCacheEntries = []; // [[key, finalText], ...] — 끝나고 한 번에 저장
   let pending = blocks;
   if (cacheOn){
     const keyOf = b => cacheKey(sourceLang, targetLang, b.text, gloss);
@@ -2612,7 +2668,7 @@ async function translateBlocks(blocks, sourceLang, targetLang, onProgress, chunk
         const { text: t } = finalizeGlossary(rawParsed, protectedWindow[before.length+i]._restores, gloss);
         translations[core[i].id] = t;
         textCache.set(core[i].text, t);
-        if (cacheOn) newCacheEntries.push([cacheKey(sourceLang, targetLang, core[i].text, gloss), t]);
+        if (cacheOn) __cacheAdd([cacheKey(sourceLang, targetLang, core[i].text, gloss), t]);
       }
       // 분할 오류 복구: 내용이 옆 큐로 쏠려 텅 비거나 조각만 남은 경우, 그 블록만
       // 문맥 없이 단독으로 재번역해서 최소한 "빈 자막"은 나오지 않게 한다.
@@ -2623,7 +2679,7 @@ async function translateBlocks(blocks, sourceLang, targetLang, onProgress, chunk
             if (detected && !detectedSource) detectedSource = detected;
             translations[b.id] = text;
             textCache.set(b.text, text);
-            if (cacheOn) newCacheEntries.push([cacheKey(sourceLang, targetLang, b.text, gloss), text]);
+            if (cacheOn) __cacheAdd([cacheKey(sourceLang, targetLang, b.text, gloss), text]);
           } catch(e){ /* 실패하면 기존 값 유지 */ }
         }
       }
@@ -2638,7 +2694,7 @@ async function translateBlocks(blocks, sourceLang, targetLang, onProgress, chunk
         if (detected && !detectedSource) detectedSource = detected;
         translations[b.id] = text;
         textCache.set(b.text, text);
-        if (cacheOn) newCacheEntries.push([cacheKey(sourceLang, targetLang, b.text, gloss), text]);
+        if (cacheOn) __cacheAdd([cacheKey(sourceLang, targetLang, b.text, gloss), text]);
       } catch(e){ translations[b.id] = b.text; }
       bump(1);
       await sleep(60);
@@ -2656,7 +2712,7 @@ async function translateBlocks(blocks, sourceLang, targetLang, onProgress, chunk
   }
   await Promise.all(Array.from({length: Math.min(opts.concurrency||4, chunks.length)}, worker));
 
-  if (cacheOn && newCacheEntries.length) await cacheSetMany(newCacheEntries);
+  if (cacheOn) await __cacheFlush(); // 🆕 남은 것까지 저장 완료를 기다림
 
   return { translations, detectedSource };
 }
@@ -2690,7 +2746,6 @@ async function translateBlocksIndividual(blocks, sourceLang, targetLang, onProgr
   const total = blocks.length;
   const bump = () => { done += 1; onProgress && onProgress(done, total); };
 
-  const newCacheEntries = []; // [[key, finalText], ...] — 끝나고 한 번에 저장
   let pending = blocks;
   if (cacheOn){
     const keyOf = b => cacheKey(sourceLang, targetLang, b.text, gloss);
@@ -2728,7 +2783,7 @@ async function translateBlocksIndividual(blocks, sourceLang, targetLang, onProgr
         if (detected && !detectedSource) detectedSource = detected;
         translations[b.id] = t;
         textCache.set(b.text, t);
-        if (cacheOn) newCacheEntries.push([cacheKey(sourceLang, targetLang, b.text, gloss), t]);
+        if (cacheOn) __cacheAdd([cacheKey(sourceLang, targetLang, b.text, gloss), t]);
       } catch(e){
         translations[b.id] = b.text; // 요청 자체가 실패하면 원문 유지(빈 문단으로 안 날아가게)
       }
@@ -2738,7 +2793,7 @@ async function translateBlocksIndividual(blocks, sourceLang, targetLang, onProgr
   }
   await Promise.all(Array.from({length: Math.min(concurrency||4, pending.length)}, worker));
 
-  if (cacheOn && newCacheEntries.length) await cacheSetMany(newCacheEntries);
+  if (cacheOn) await __cacheFlush(); // 🆕 남은 것까지 저장 완료를 기다림
 
   return { translations, detectedSource };
 }
@@ -2833,7 +2888,7 @@ async function runTranslation(files){
   // 뭐가 끝났고 뭐가 남았는지 실시간으로 보여준다 (대기/진행중/완료/실패).
   const jobs = [];
   files.forEach(file=> file.slots.forEach(slot=>{
-    jobs.push({ file, slot, label: `${file.name} → [${langName(slot.target)}]`, status:'pending' });
+    jobs.push({ file, slot, label: `${file.name} → [${slotLabel(file, slot)}]`, status:'pending' });
   }));
   renderJobList(jobs);
 
@@ -2858,7 +2913,7 @@ async function runTranslation(files){
 
     // 🆕 여러 언어를 한 파일에 합치기 모드: 슬롯이 2개 이상이고 토글이 켜져 있으면
     // 슬롯별로 번역만 각각 수행하고, 파일별 출력은 마지막에 한 번만 만든다.
-    const mergeMode = !!(file.mergeLangs && file.slots.length > 1);
+    const mergeMode = !!(file.mergeLangs && file.slots.filter(s=>!isStudySlot(file,s)).length > 1);
     const slotResults = []; // mergeMode에서만 사용: [{target, translations}, ...] 슬롯 순서대로
 
     for (const slot of file.slots){
@@ -2868,6 +2923,25 @@ async function runTranslation(files){
       renderJobList(jobs);
       setStatus(`${tag} 번역 준비 중...`);
       try{
+        // 🆕 단어 학습 슬롯: 사전 뜻 붙이기(+선택한 경우 상단 번역). 아래 번역 흐름은 타지 않는다.
+        if (isStudySlot(file, slot)){
+          setStatus(`${tag} 단어 찾는 중...`);
+          const { outputs, summary } = await runStudyJob(file, parsed, slot, (d,t)=> setStatus(`${tag} 번역 진행: ${d}/${t}`));
+          outputs.forEach(o=>{
+            let name = o.name;
+            for (let n=2; resultItems.some(r=>r.name===name); n++) name = o.name.replace(/(\.[^.]+)$/, `_${n}$1`);
+            zip.file(name, o.content);
+            const url = URL.createObjectURL(new Blob([o.content], {type:'text/plain;charset=utf-8'}));
+            resultItems.push({ name, url, text: o.content });
+          });
+          appendLog(`✅ ${tag} ${summary}`);
+          job.status = 'done';
+          jobIndex++;
+          setProgress(Math.round(jobIndex/totalJobs*100));
+          renderResultsList(resultItems);
+          renderJobList(jobs);
+          continue;
+        }
         const chunkOpts = resolveChunkOpts(file.ext, advancedOpts.enabled ? advancedOpts : null);
         const glossaryPairs = parseGlossary(slot.glossary);
         // 🆕 문서(EPUB/FB2/TXT)는 캘리버 기본값과 동일하게 문단 하나씩 개별 번역(마커/문맥윈도우 없음).
@@ -2942,6 +3016,583 @@ async function runTranslation(files){
   setStatus(`완료: 총 ${resultItems.filter(r=>!r.name.includes('전체_번역결과')).length}개 파일 생성됨`);
   setProgress(100);
   startBtn.disabled = false;
+}
+/* ================= 🆕 단어 학습 모드 (SRT/VTT, 러시아어 StarDict 사전) =================
+   번역 없이, 어려운 단어에만 사전 뜻을 붙인다. 구글/Gemini 요청은 전혀 하지 않는다.
+   사전은 HTML에 넣지 않고 사용자가 StarDict 파일(zip 또는 .idx/.dict/.syn)을 불러오면
+   IndexedDB(translatorLexiconDB_v1)에 저장한다. 번역 캐시 DB와는 별개라 "캐시 비우기"에 안 지워진다.
+   출력은 기존 SRT/VTT 파서의 rebuild()를 그대로 쓴다(뜻 텍스트를 '번역문' 자리에 넣는 방식). */
+const STUDY_SETTINGS_KEY = 'translatorStudySettings';
+const STUDY_DEFAULTS = {
+  levelCut:'A2', rankCut:2000, maxWords:3, maxSenses:3, repeat:'once', layout:'below',
+  fallbackEn:true, skipNames:true, posAlways:false, color:true, stress:false, known:'', custom:'', topOn:false, topLang:'ko', topPos:'screen'
+};
+const studyOpts = (()=>{
+  try{ return Object.assign({}, STUDY_DEFAULTS, JSON.parse(localStorage.getItem(STUDY_SETTINGS_KEY)||'{}')); }
+  catch(e){ return Object.assign({}, STUDY_DEFAULTS); }
+})();
+function saveStudyOpts(){ try{ localStorage.setItem(STUDY_SETTINGS_KEY, JSON.stringify(studyOpts)); } catch(e){} }
+
+const LEX_DB_NAME = 'translatorLexiconDB_v1';
+const LEX_STORE = 'lexicon';
+const LEX_LEVELS = { A1:1, A2:2, B1:3, B2:4, C1:5, C2:6 };
+const LEX_POS = { '명사':'명', '동사':'동', '형용사':'형', '부사':'부', '대명사':'대', '전치사':'전', '접속사':'접', '불변화사':'조', '술어':'술', '수사':'수', '감탄사':'감', '표현':'표현' };
+let lexicon = null;          // { meta, entries, syn(ArrayBuffer), heads(Map) }
+let lexiconLoading = null;
+let lexiconImporting = '';   // 불러오는 중이면 진행 문구
+
+// DB에 빈도 순위·레벨이 비어 있는 아주 쉬운 말 (난이도 필터가 하나라도 켜져 있으면 숨김)
+const LEX_BASIC = new Set(['его','ее','их','все','один','будет','люди','двух']);
+const lexKey = s => s.toLowerCase().replace(/́/g,'').replace(/ё/g,'е');
+const lexSleep = () => new Promise(r=>setTimeout(r,0));
+
+function lexDb(){
+  return new Promise(resolve=>{
+    if (typeof indexedDB==='undefined') return resolve(null);
+    try{
+      const req = indexedDB.open(LEX_DB_NAME, 1);
+      req.onupgradeneeded = ()=>{ req.result.createObjectStore(LEX_STORE); };
+      req.onsuccess = ()=> resolve(req.result);
+      req.onerror = ()=> resolve(null);
+    } catch(e){ resolve(null); }
+  });
+}
+async function lexDbRun(mode, fn){
+  const db = await lexDb();
+  if (!db) return null;
+  return new Promise(resolve=>{
+    try{
+      const tx = db.transaction(LEX_STORE, mode);
+      const req = fn(tx.objectStore(LEX_STORE));
+      tx.oncomplete = ()=>{ db.close(); resolve(req.result===undefined ? true : req.result); };
+      tx.onerror = tx.onabort = ()=>{ db.close(); resolve(null); };
+    } catch(e){ db.close(); resolve(null); }
+  });
+}
+
+/* ---- 사전 항목 HTML → 필요한 정보만 추출 ---- */
+function lexText(s){
+  return s.replace(/<small[^>]*>[\s\S]*?<\/small>/g,'').replace(/<[^>]*>/g,'')
+    .replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#x27;|&#39;/g,"'").replace(/&amp;/g,'&').trim();
+}
+function lexItems(html, max){
+  const out = [];
+  const re = /<li>([\s\S]*?)<\/li>/g;
+  let m;
+  while ((m = re.exec(html)) && out.length<max){
+    const cut = m[1].indexOf('<div'); // 뜻에 딸린 예문은 버린다
+    const t = lexText(cut>=0 ? m[1].slice(0,cut) : m[1]);
+    if (t) out.push(t);
+  }
+  return out;
+}
+// 반환: [표제어, 강세표기, 품사, 레벨(0~6), 빈도순위(0=없음), 한국어[[품사,[뜻..]]..]|0, 영어[뜻..]]
+function parseLexEntry(word, html){
+  const firstSection = html.indexOf('border-bottom');
+  const head = firstSection>=0 ? html.slice(0, firstSection) : html.slice(0, 600);
+  const stressed = lexText((/<b>([^<]*)<\/b>/.exec(head)||[,word])[1]);
+  const pos = ((/<i>([^<]*)<\/i>/.exec(head)||[,''])[1]).split(' · ')[0];
+  const level = LEX_LEVELS[(/\[([ABC][12])\]/.exec(head)||[])[1]] || 0;
+  const rank = Number((/순위 (\d+)/.exec(head)||[])[1]) || 0;
+
+  // Full 판은 '뜻' 구역이 따로 있고, Light 판은 머리말 뒤가 바로 뜻이다
+  let body = html;
+  const marker = '<b>뜻</b></div>';
+  const at = html.indexOf(marker);
+  if (at>=0){
+    body = html.slice(at+marker.length);
+    const next = body.indexOf('<div style="margin-top:.8em;border-bottom');
+    if (next>=0) body = body.slice(0, next);
+  }
+  let ko = 0, en = [];
+  const koAt = body.indexOf('<b>한국어</b></div>');
+  const enAt = body.indexOf('<b>English</b></div>');
+  if (koAt>=0){
+    const koPart = body.slice(koAt, enAt>koAt ? enAt : body.length);
+    const re = /<div><i>([^<]*)<\/i><\/div><ol>([\s\S]*?)<\/ol>/g;
+    let m; const groups = [];
+    while ((m = re.exec(koPart))){
+      if (m[1]==='note' || m[1]==='노트') continue;
+      const items = lexItems(m[2], 6);
+      if (items.length) groups.push([m[1], items]);
+    }
+    if (groups.length) ko = groups;
+    if (enAt>=0) en = lexItems(body.slice(enAt), 4);
+  } else {
+    en = lexItems(enAt>=0 ? body.slice(enAt) : body, 4);
+  }
+  return [word, stressed, pos, level, rank, ko, en];
+}
+
+function buildLexicon(data){
+  const heads = new Map();
+  data.entries.forEach((e,i)=>{
+    const k = lexKey(e[0]);
+    const a = heads.get(k);
+    if (a) a.push(i); else heads.set(k, [i]);
+  });
+  return { meta:data.meta, entries:data.entries, syn:data.syn, heads };
+}
+
+/* ---- 불러오기: zip 하나 또는 .idx/.dict/.syn(+.ifo) 여러 개 ---- */
+async function importLexicon(fileList, onProgress){
+  const parts = {};
+  const take = async (name, getBuf, getText)=>{
+    const m = /\.(ifo|idx|dict|syn)$/i.exec(name);
+    if (!m) return;
+    const ext = m[1].toLowerCase();
+    parts[ext] = ext==='ifo' ? await getText() : await getBuf();
+  };
+  for (const f of Array.from(fileList)){
+    if (/\.zip$/i.test(f.name)){
+      onProgress('압축 푸는 중...');
+      const z = await JSZip.loadAsync(await f.arrayBuffer());
+      for (const entry of Object.values(z.files)){
+        if (!entry.dir) await take(entry.name, ()=>entry.async('arraybuffer'), ()=>entry.async('string'));
+      }
+    } else {
+      await take(f.name, ()=>f.arrayBuffer(), ()=>f.text());
+    }
+  }
+  const missing = ['idx','dict'].filter(k=>!parts[k]);
+  if (missing.length) throw new Error(`StarDict 파일이 빠졌습니다: .${missing.join(', .')} (zip 파일 또는 .idx .dict .syn 을 함께 선택해 주세요)`);
+  const ifo = parts.ifo || '';
+  if (/idxoffsetbits=64/.test(ifo)) throw new Error('64비트 오프셋 사전은 지원하지 않습니다');
+
+  const idx = new Uint8Array(parts.idx), dict = new Uint8Array(parts.dict);
+  const view = new DataView(parts.idx);
+  const dec = new TextDecoder();
+  const entries = [];
+  let i = 0;
+  while (i < idx.length){
+    const j = idx.indexOf(0, i);
+    if (j<0 || j+9>idx.length) break;
+    const word = dec.decode(idx.subarray(i, j));
+    const off = view.getUint32(j+1), size = view.getUint32(j+5);
+    entries.push(parseLexEntry(word, dec.decode(dict.subarray(off, off+size))));
+    i = j+9;
+    if (entries.length % 4000 === 0){ onProgress(`사전 읽는 중... ${entries.length.toLocaleString()}개`); await lexSleep(); }
+  }
+  if (!entries.length) throw new Error('사전 항목을 읽지 못했습니다');
+  const pick = key => (new RegExp('^'+key+'=(.*)$','m').exec(ifo)||[,''])[1].trim();
+  const meta = {
+    name: pick('bookname') || '사전', date: pick('date'), count: entries.length,
+    forms: !!parts.syn,
+    ranked: entries.some(e=>e[4]>0), leveled: entries.some(e=>e[3]>0)
+  };
+  const data = { meta, entries, syn: parts.syn || new ArrayBuffer(0) };
+  onProgress('브라우저에 저장하는 중...');
+  const saved = await lexDbRun('readwrite', s=> s.put(data, 'current'));
+  meta.saved = !!saved;
+  lexicon = buildLexicon(data);
+  return lexicon;
+}
+async function ensureLexicon(){
+  if (lexicon) return lexicon;
+  if (!lexiconLoading){
+    lexiconLoading = lexDbRun('readonly', s=> s.get('current')).then(data=>{
+      if (data && data.entries && !lexicon) lexicon = buildLexicon(data);
+      lexiconLoading = null;
+      return lexicon;
+    });
+  }
+  return lexiconLoading;
+}
+
+/* ---- 활용형 → 표제어: .syn 전체를 한 번 훑으면서 자막에 나온 단어만 찾는다 ---- */
+async function lexFormLookup(lex, wanted){
+  const buf = new Uint8Array(lex.syn);
+  const view = new DataView(lex.syn);
+  const dec = new TextDecoder();
+  const found = new Map();
+  let i = 0, n = 0;
+  while (i < buf.length){
+    const j = buf.indexOf(0, i);
+    if (j<0 || j+5>buf.length) break;
+    const k = lexKey(dec.decode(buf.subarray(i, j)));
+    if (wanted.has(k)){
+      let s = found.get(k);
+      if (!s) found.set(k, s = new Set());
+      s.add(view.getUint32(j+1));
+    }
+    i = j+5;
+    if (++n % 150000 === 0) await lexSleep();
+  }
+  return found;
+}
+
+/* ---- 뜻 고르기 ---- */
+function cleanEnSense(s, parts){
+  const segs = s.replace(/\([^()]*\)/g,'').split(/[,;]/).map(x=>x.replace(/\s+/g,' ').trim()).filter(Boolean);
+  return segs.slice(0, parts).join(', ');
+}
+function sameSense(a, b){
+  const n = x => x.replace(/^~\S*\s+/,'').replace(/[~\s().]/g,'');
+  const x = n(a), y = n(b);
+  if (x===y) return true;
+  const [s,l] = x.length<=y.length ? [x,y] : [y,x];
+  return s.length>0 && l.startsWith(s) && l.length-s.length<=1; // 성/성곽 처럼 거의 같은 말
+}
+// cands: [{word, ids}] → [{word, stressed, pos, items, lang}] (뜻 합계 maxSenses개 이하)
+function collectSenses(lex, cands, opts){
+  const groups = [];
+  const add = (c, e, label, items, lang)=>{
+    let g = groups.find(x=>x.word===c.word && x.pos===label && x.lang===lang);
+    if (!g) groups.push(g = { word:c.word, stressed:e[1], pos:label, lang, pool:[], items:[] });
+    items.forEach(t=>{ if (t && !g.pool.some(o=>sameSense(o,t))) g.pool.push(t); });
+  };
+  cands.forEach(c=> c.ids.forEach(id=>{
+    const e = lex.entries[id];
+    if (e[5]) e[5].forEach(([label, items])=> add(c, e, label, items, 'ko'));
+    else if (opts.fallbackEn && e[6].length){
+      const items = e[6].map(t=>cleanEnSense(t, e[6].length===1 ? 2 : 1));
+      add(c, e, e[2], items, 'en');
+    }
+  }));
+  const usable = groups.filter(g=>g.pool.length).slice(0, opts.maxSenses);
+  let total = 0;
+  for (let r=0; total<opts.maxSenses && usable.some(g=>g.pool.length>r); r++){
+    for (const g of usable){
+      if (total>=opts.maxSenses) break;
+      if (g.pool.length>r){ g.items.push(g.pool[r]); total++; }
+    }
+  }
+  return usable.filter(g=>g.items.length);
+}
+function formatSenses(groups, opts, withWord){
+  const showPos = opts.posAlways || new Set(groups.map(g=>g.pos)).size>1;
+  const byWord = [];
+  groups.forEach(g=>{
+    let w = byWord.find(x=>x.word===g.word);
+    if (!w) byWord.push(w = { word:g.word, stressed:g.stressed, parts:[] });
+    const tag = showPos && LEX_POS[g.pos] ? `[${LEX_POS[g.pos]}] ` : '';
+    w.parts.push(tag + g.items.join(', '));
+  });
+  const name = w => opts.stress ? w.stressed : w.word;
+  return byWord.map(w=> (withWord || byWord.length>1 ? name(w)+' ' : '') + w.parts.join(' ')).join(' / ');
+}
+
+/* ---- 자막 블록들 → { translations(블록id→출력텍스트), rows(단어목록), stats } ---- */
+const STUDY_TOKEN_RE = /<[^>]*>|\{\\[^}]*\}|([А-Яа-яЁё́]+(?:-[А-Яа-яЁё́]+)*)/g;
+function studyTime(t){
+  const m = /(?:(\d+):)?(\d+):(\d+)[,.](\d+)/.exec(t||'');
+  return m ? (Number(m[1]||0)*3600 + Number(m[2])*60 + Number(m[3])) : 0;
+}
+function parseKnownWords(text){ return new Set((text||'').split(/[\s,;]+/).filter(Boolean).map(lexKey)); }
+function parseCustomDict(text){
+  const map = new Map();
+  (text||'').split('\n').forEach(line=>{
+    const m = /^\s*([^\t=:]+?)\s*[\t=:]\s*(.+?)\s*$/.exec(line);
+    if (m) map.set(lexKey(m[1]), m[2]);
+  });
+  return map;
+}
+async function annotateSubtitle(lex, blocks, opts, ext){
+  // 1) 토큰 수집 (고유명사 판정용으로 대소문자·문장 첫머리도 본다)
+  const capMid = new Set(), lowerSeen = new Set(), wanted = new Set();
+  const perBlock = blocks.map(b=>{
+    const tokens = [];
+    let m; STUDY_TOKEN_RE.lastIndex = 0;
+    while ((m = STUDY_TOKEN_RE.exec(b.text))){
+      const w = m[1];
+      if (!w || w.replace(/́/g,'').length<2) continue;
+      const before = b.text.slice(0, m.index).replace(/<[^>]*>|\{\\[^}]*\}/g,'').trim();
+      const sentenceStart = !before || /[.!?…:"«“(\-–—]$/.test(before);
+      const key = lexKey(w);
+      if (w[0]===w[0].toLowerCase()) lowerSeen.add(key);
+      else if (!sentenceStart && w!==w.toUpperCase()) capMid.add(key);
+      wanted.add(key);
+      const base = key.replace(/-(то|ка|же|таки)$/,'');
+      if (base!==key) wanted.add(base);
+      tokens.push({ key, base, end: m.index + w.length });
+    }
+    return tokens;
+  });
+  const names = new Set([...capMid].filter(k=>!lowerSeen.has(k)));
+  const forms = await lexFormLookup(lex, wanted);
+
+  // 2) 단어별 표제어 후보
+  const memo = new Map();
+  const resolve = (key, base)=>{
+    if (memo.has(key)) return memo.get(key);
+    const idsOf = k => new Set([...(lex.heads.get(k)||[]), ...(forms.get(k)||[])]);
+    let ids = idsOf(key);
+    if (!ids.size && base!==key) ids = idsOf(base);
+    const byWord = new Map();
+    ids.forEach(id=>{
+      const e = lex.entries[id];
+      if (!e) return;
+      let c = byWord.get(e[0]);
+      if (!c) byWord.set(e[0], c = { word:e[0], ids:[], rank:Infinity, level:7 });
+      c.ids.push(id);
+      if (e[4]) c.rank = Math.min(c.rank, e[4]);
+      if (e[3]) c.level = Math.min(c.level, e[3]);
+    });
+    let cands = [...byWord.values()];
+    const common = cands.filter(c=>c.word[0]===c.word[0].toLowerCase());
+    const isName = cands.length>0 && !common.length;
+    if (common.length) cands = common;
+    cands.forEach(c=>c.ids.sort((a,b)=>a-b));
+    cands.sort((a,b)=> (a.rank===b.rank ? a.level-b.level : a.rank-b.rank));
+    // 훨씬 드문 동형어(моя → мыть 등)는 버린다
+    const main = cands[0];
+    if (main) cands = cands.filter(c=> c===main || c.rank<=main.rank*5).slice(0,2);
+    const result = { cands, isName };
+    memo.set(key, result);
+    return result;
+  };
+
+  const known = parseKnownWords(opts.known), custom = parseCustomDict(opts.custom);
+  const levelCut = LEX_LEVELS[opts.levelCut] || 0;
+  const info = (t)=>{
+    if (opts.skipNames && names.has(t.key)) return null;
+    const { cands, isName } = resolve(t.key, t.base);
+    if (opts.skipNames && isName) return null;
+    const main = cands[0];
+    const lemma = main ? main.word : t.key;
+    if (known.has(t.key) || known.has(lexKey(lemma))) return null;
+    const own = custom.get(lexKey(lemma)) || custom.get(t.key);
+    if (!main && !own) return null;
+    if ((levelCut || opts.rankCut) && LEX_BASIC.has(t.key)) return null;
+    // 후보 중 하나라도 쉬운 단어면 숨긴다 (она처럼 순위가 비어 있고 레벨만 있는 항목 대비)
+    if (cands.some(c=> c.level<=levelCut || (opts.rankCut && c.rank<=opts.rankCut))) return null;
+    return { lemma, main, cands, own };
+  };
+
+  // 3) 영상 안에서 여러 번 나오는 단어를 먼저 보여주기 위한 횟수
+  const infos = perBlock.map(tokens=> tokens.map(t=>({ t, v: info(t) })).filter(x=>x.v));
+  const count = new Map();
+  infos.forEach(list=> list.forEach(x=> count.set(x.v.lemma, (count.get(x.v.lemma)||0)+1)));
+
+  // 4) 자막마다 보여줄 단어 고르기
+  const translations = {}, rows = new Map(), lastShown = new Map();
+  const gap = opts.repeat==='once' ? Infinity : opts.repeat==='always' ? 0 : Number(opts.repeat)*60;
+  let shownWords = 0, annotated = 0;
+  const paint = s => {
+    const clean = ext==='vtt' ? s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') : s.replace(/[<>]/g,'');
+    if (!opts.color) return clean;
+    return ext==='vtt' ? `<c.yellow>${clean}</c>` : `<font color="#f2d479">${clean}</font>`;
+  };
+  for (let bi=0; bi<blocks.length; bi++){
+    const b = blocks[bi], now = studyTime(b.time);
+    const seen = new Set();
+    let picks = [];
+    infos[bi].forEach(({t,v})=>{
+      if (seen.has(v.lemma)) return;
+      seen.add(v.lemma);
+      if (lastShown.has(v.lemma) && (gap===Infinity || now-lastShown.get(v.lemma) < gap)) return;
+      const groups = v.own ? null : collectSenses(lex, v.cands, opts);
+      if (!v.own && !groups.length) return;
+      picks.push({ t, v, groups, order: picks.length });
+    });
+    if (opts.maxWords && picks.length>opts.maxWords){
+      picks.sort((a,b)=> (count.get(b.v.lemma)-count.get(a.v.lemma)) || ((a.v.main?a.v.main.rank:0)-(b.v.main?b.v.main.rank:0)) || (a.order-b.order));
+      picks = picks.slice(0, opts.maxWords).sort((a,b)=>a.order-b.order);
+    }
+    if (!picks.length) continue;
+    annotated++;
+    picks.forEach(p=>{
+      shownWords++;
+      lastShown.set(p.v.lemma, now);
+      if (!rows.has(p.v.lemma)){
+        const e = p.v.main ? lex.entries[p.v.main.ids[0]] : null;
+        rows.set(p.v.lemma, {
+          word: p.v.lemma, stressed: e?e[1]:p.v.lemma, pos: e?e[2]:'',
+          level: e && p.v.main.level<7 ? Object.keys(LEX_LEVELS)[p.v.main.level-1] : '',
+          rank: e && p.v.main.rank<Infinity ? p.v.main.rank : '',
+          meaning: p.v.own || formatSenses(p.groups, opts, false),
+          hasKo: p.v.own ? true : p.groups.some(g=>g.lang==='ko'),
+          count: count.get(p.v.lemma), time: (b.time||'').split('-->')[0].trim()
+        });
+      }
+    });
+    if (opts.layout==='inline'){
+      let text = b.text;
+      picks.slice().sort((a,b)=>b.t.end-a.t.end).forEach(p=>{
+        const g = p.v.own || formatSenses(p.groups, opts, false);
+        text = text.slice(0, p.t.end) + paint(`(${g})`) + text.slice(p.t.end);
+      });
+      translations[b.id] = text;
+    } else {
+      translations[b.id] = picks.map(p=>{
+        if (p.v.own) return paint(`${opts.stress && p.v.main ? lex.entries[p.v.main.ids[0]][1] : p.v.lemma} ${p.v.own}`);
+        return paint(formatSenses(p.groups, opts, true));
+      }).join('\n');
+    }
+  }
+  return { translations, rows:[...rows.values()], stats:{ annotated, shownWords } };
+}
+
+function studyCsv(rows){
+  const q = v => { let s = String(v==null?'':v); if (/^[=+\-@]/.test(s)) s = "'"+s; return /[",\n]/.test(s) ? '"'+s.replace(/"/g,'""')+'"' : s; };
+  const head = ['단어','강세','품사','레벨','빈도순위','뜻','한국어뜻','이 영상 횟수','처음 나온 시각'];
+  const body = rows.map(r=>[r.word,r.stressed,r.pos,r.level,r.rank,r.meaning,r.hasKo?'있음':'없음',r.count,r.time].map(q).join(','));
+  return '﻿' + [head.join(','), ...body].join('\r\n') + '\r\n';
+}
+
+const isSubExt = f => f.ext==='srt' || f.ext==='vtt';
+const isStudySlot = (f, slot) => slot.type==='study' && isSubExt(f);
+const slotLabel = (f, s) => isStudySlot(f, s)
+  ? '단어 학습' + (s.topOn ? ` + ${langName(s.topLang)} 번역` : '')
+  : langName(s.target);
+
+// 단어 학습 작업 1개: 뜻 붙이기 + (선택) 기존 자막 번역을 그대로 돌려 상단에 얹기
+async function runStudyJob(file, parsed, slot, onProgress){
+  const lex = await ensureLexicon();
+  if (!lex) throw new Error('사전이 없습니다. 단어 학습 슬롯의 「사전 불러오기」에서 먼저 불러와 주세요');
+  const ext = file.ext;
+  const { translations: glossed, rows, stats } = await annotateSubtitle(lex, parsed.blocks, studyOpts, ext);
+  if (!stats.shownWords && !slot.topOn) throw new Error('보여줄 단어가 없습니다 (러시아어 자막인지, 난이도 설정이 너무 높지 않은지 확인해 주세요)');
+
+  let top = {};
+  if (slot.topOn){
+    const chunkOpts = resolveChunkOpts(ext, advancedOpts.enabled ? advancedOpts : null);
+    ({ translations: top } = await translateBlocks(parsed.blocks, 'ru', slot.topLang,
+      onProgress, chunkOpts, parseGlossary(slot.glossary), advancedOpts.cacheEnabled!==false));
+  }
+
+  const main = {};
+  parsed.blocks.forEach(b=>{
+    const g = glossed[b.id];
+    let text = b.text;
+    if (g!==undefined) text = studyOpts.layout==='inline' ? g : studyOpts.layout==='above' ? g+'\n'+text : text+'\n'+g;
+    if (slot.topPos==='line' && top[b.id]) text = top[b.id].trim()+'\n'+text;
+    main[b.id] = text;
+  });
+  const content = parsed.rebuildStudy(main, slot.topPos==='screen' ? top : {});
+
+  const suffix = slot.topOn && file.addLangSuffix ? '_'+slot.topLang : '';
+  return {
+    outputs: [
+      { name: `${file.outputBaseName}_words${suffix}.${ext}`, content },
+      ...(rows.length ? [{ name: `${file.outputBaseName}_단어목록${suffix}.csv`, content: studyCsv(rows) }] : [])
+    ],
+    summary: `자막 ${parsed.blocks.length}개 중 ${stats.annotated}개에 뜻 ${stats.shownWords}개 (서로 다른 단어 ${rows.length}개, 한국어 뜻 없음 ${rows.filter(r=>!r.hasKo).length}개)`
+      + (slot.topOn ? ` · ${langName(slot.topLang)} 번역 ${Object.keys(top).length}개` : '')
+  };
+}
+
+/* ---- 설정 패널 UI ---- */
+function lexStatusText(){
+  if (lexiconImporting) return lexiconImporting;
+  if (!lexicon) return '불러온 사전이 없습니다.';
+  const m = lexicon.meta;
+  const warn = [];
+  if (!m.ranked) warn.push('빈도 정보가 없어 빈도 필터가 작동하지 않음');
+  if (!m.leveled) warn.push('레벨 정보가 없어 레벨 필터가 작동하지 않음');
+  if (!m.forms) warn.push('.syn 파일이 없어 활용형을 못 찾음');
+  if (m.saved===false) warn.push('브라우저 저장 실패: 새로고침하면 다시 불러와야 함');
+  return `✅ ${m.name}${m.date?' ('+m.date+')':''} · ${m.count.toLocaleString()}개 항목` + (warn.length ? `\n⚠️ ${warn.join(' / ')}` : '');
+}
+function refreshLexStatus(){
+  document.querySelectorAll('.lex-status').forEach(el=> el.textContent = lexStatusText());
+}
+// 카드가 화면에 붙은 뒤 호출: 저장된 사전이 있으면 읽어와 상태를 표시
+function showLexStatus(){
+  refreshLexStatus();
+  if (lexicon || lexiconImporting) return;
+  document.querySelectorAll('.lex-status').forEach(el=> el.textContent = '저장된 사전 확인 중...');
+  ensureLexicon().then(refreshLexStatus);
+}
+// 슬롯 카드 맨 위의 「번역 / 단어 학습」 선택 (자막 파일만)
+function addSlotTypeRow(card, f, slot){
+  const row = document.createElement('div');
+  row.className = 'position-row type-row';
+  row.innerHTML = [['translate','번역'],['study','단어 학습']].map(([v,t])=>
+    `<div class="type-btn ${(isStudySlot(f,slot)?'study':'translate')===v?'active':''}" data-type="${v}">${t}</div>`).join('');
+  card.querySelector('.slot-index').after(row);
+  row.querySelectorAll('.type-btn').forEach(btn=> btn.addEventListener('click', ()=>{
+    if ((slot.type||'translate')===btn.dataset.type) return;
+    slot.type = btn.dataset.type;
+    if (f.slots.filter(x=>!isStudySlot(f,x)).length <= 1) f.mergeLangs = false;
+    renderFileBlockList(); renderSettings();
+  }));
+}
+
+function studySlotHtml(f, slot, idx){
+  const o = studyOpts;
+  const sel = (key, label, options) => `<label style="display:flex; flex-direction:column; gap:3px;">${label}<select class="textinput" data-st="${key}">${
+    options.map(([v,t])=>`<option value="${v}" ${String(o[key])===String(v)?'selected':''}>${t}</option>`).join('')}</select></label>`;
+  const chk = (key, label) => `<label style="display:flex; align-items:center; gap:7px;"><input type="checkbox" data-st="${key}" ${o[key]?'checked':''}/>${label}</label>`;
+  const opt = (cur, list) => list.map(([v,t])=>`<option value="${v}" ${cur===v?'selected':''}>${t}</option>`).join('');
+  const grid = 'display:grid; grid-template-columns:1fr 1fr; gap:8px;';
+  return `
+    <div class="slot-index">${idx+1}</div>
+    <div style="display:flex; flex-direction:column; gap:10px; font-size:12px;">
+      <label style="display:flex; align-items:center; gap:7px; font-weight:600;"><input type="checkbox" class="top-on" ${slot.topOn?'checked':''}/>상단 자막 번역 넣기</label>
+      ${slot.topOn ? `
+      <div style="${grid}">
+        <label style="display:flex; flex-direction:column; gap:3px;">번역 언어<select class="textinput top-lang">${opt(slot.topLang, [['ko','한국어'],['en','English']])}</select></label>
+        <label style="display:flex; flex-direction:column; gap:3px;">번역 위치<select class="textinput top-pos">${opt(slot.topPos, [['screen','화면 맨 위'],['line','원문 바로 위']])}</select></label>
+      </div>
+      <details><summary style="cursor:pointer;">🔒 고유명사·용어 고정</summary>
+        <textarea class="textinput glossary-input" rows="3" placeholder="한 줄에 하나씩: 원문=번역" style="resize:vertical; font-family:var(--mono); font-size:11.5px; margin-top:6px;">${escapeHtml(slot.glossary||'')}</textarea>
+      </details>` : ''}
+      <div style="border-top:1px solid var(--border-soft); padding-top:8px;">
+        <div class="lex-status vocab-note" style="white-space:pre-line; margin:0 0 6px;"></div>
+        <button type="button" class="btn btn-ghost btn-block lex-import">사전 불러오기 / 교체</button>
+        <input type="file" class="lex-input" multiple accept=".zip,.ifo,.idx,.dict,.syn" />
+      </div>
+      <div style="${grid}">
+        ${sel('levelCut','숨길 레벨',[['','없음'],['A1','A1까지'],['A2','A2까지'],['B1','B1까지'],['B2','B2까지'],['C1','C1까지']])}
+        ${sel('rankCut','숨길 빈도 상위',[[0,'없음'],[1000,'1,000위'],[2000,'2,000위'],[3000,'3,000위'],[5000,'5,000위'],[8000,'8,000위']])}
+        ${sel('layout','단어 뜻 위치',[['below','원문 아래'],['above','원문 위'],['inline','단어 바로 옆']])}
+        ${sel('repeat','같은 단어',[['once','처음 한 번만'],['10','10분 지나면 다시'],['30','30분 지나면 다시'],['always','나올 때마다']])}
+      </div>
+      <details><summary style="cursor:pointer;">단어 세부 설정</summary>
+        <div style="display:flex; flex-direction:column; gap:7px; margin-top:8px;">
+          <div style="${grid}">
+            ${sel('maxWords','자막당 단어',[[1,'1개'],[2,'2개'],[3,'3개'],[5,'5개'],[0,'제한 없음']])}
+            ${sel('maxSenses','단어당 뜻',[[1,'1개'],[2,'2개'],[3,'3개'],[4,'4개']])}
+          </div>
+          ${chk('fallbackEn','한국어 뜻이 없으면 영어 뜻 표시')}
+          ${chk('skipNames','인명·지명 빼기')}
+          ${chk('posAlways','품사 항상 표시')}
+          ${chk('color','뜻을 노란색으로 (플레이어에 따라 무시됨)')}
+          ${chk('stress','강세 기호 표시')}
+          <label>아는 단어 (숨김)<textarea class="textinput" data-st="known" rows="3" placeholder="ложка карандаш" style="resize:vertical;">${escapeHtml(o.known)}</textarea></label>
+          <label>내 뜻 (사전보다 우선)<textarea class="textinput" data-st="custom" rows="3" placeholder="한 줄에 하나씩: 단어=뜻" style="resize:vertical;">${escapeHtml(o.custom)}</textarea></label>
+        </div>
+      </details>
+      <div class="vocab-note" style="margin:0;">사전·단어 설정은 모든 단어 학습 슬롯에 공통입니다.</div>
+    </div>
+    <div class="slot-footer">
+      <button class="slot-apply-all" title="이 슬롯 설정을 업로드된 다른 자막 파일에도 적용합니다.">⧉ 이 옵션 전체 파일에 적용</button>
+      ${f.slots.length>1 ? '<button class="slot-remove">삭제</button>' : ''}
+    </div>`;
+}
+
+function bindStudySlot(card, f, slot, container){
+  card.querySelectorAll('[data-st]').forEach(el=>{
+    const key = el.dataset.st;
+    el.addEventListener(el.tagName==='TEXTAREA' ? 'input' : 'change', ()=>{
+      studyOpts[key] = el.type==='checkbox' ? el.checked
+        : ['rankCut','maxWords','maxSenses'].includes(key) ? Number(el.value) : el.value;
+      saveStudyOpts();
+      document.querySelectorAll(`[data-st="${key}"]`).forEach(x=>{ if (x!==el){ x.value = el.value; x.checked = el.checked; } });
+    });
+  });
+  // 상단 번역 설정은 슬롯마다 따로, 마지막 선택은 새 슬롯의 기본값으로 기억한다
+  const remember = (key, v)=>{ slot[key] = v; studyOpts[key] = v; saveStudyOpts(); renderFileBlockList(); };
+  card.querySelector('.top-on').addEventListener('change', e=>{ remember('topOn', e.target.checked); renderSlotCards(container, f); });
+  card.querySelector('.top-lang')?.addEventListener('change', e=> remember('topLang', e.target.value));
+  card.querySelector('.top-pos')?.addEventListener('change', e=> remember('topPos', e.target.value));
+
+  const input = card.querySelector('.lex-input');
+  card.querySelector('.lex-import').addEventListener('click', ()=> input.click());
+  input.addEventListener('change', async ()=>{
+    if (!input.files.length || lexiconImporting) return;
+    const say = t => { lexiconImporting = t; refreshLexStatus(); };
+    say('불러오는 중...');
+    try{
+      await importLexicon(input.files, say);
+      lexiconImporting = ''; refreshLexStatus();
+    } catch(e){
+      lexiconImporting = '';
+      document.querySelectorAll('.lex-status').forEach(el=> el.textContent = '❌ ' + (e.message || '사전을 읽지 못했습니다'));
+    }
+    input.value = '';
+  });
 }
 </script>
 </body>
