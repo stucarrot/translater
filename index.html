@@ -1023,15 +1023,6 @@ function parseSRT(raw){
       });
       return { content: out.join('\n\n')+'\n', isBinary:false };
     },
-    // 🆕 단어 학습: main=블록id→아래에 보일 전체 텍스트, top=블록id→화면 맨 위 번역({\an8})
-    rebuildStudy: (main, top) => {
-      const out = [];
-      entries.forEach(e=>{
-        if (top[e.id]) out.push(`${out.length+1}\n${e.time}\n{\\an8}${top[e.id].trim()}`);
-        out.push(`${out.length+1}\n${e.time}\n${main[e.id]!==undefined ? main[e.id] : e.text}`);
-      });
-      return out.join('\n\n')+'\n';
-    },
     // 🆕 여러 언어를 한 파일에 합치기: transList = [{target, translations}, ...] 슬롯 순서대로.
     // 위치 설정과 무관하게 항상 "원문 → 번역어1 → 번역어2 ..." 순으로 쌓는다.
     rebuildMulti: async (transList) => {
@@ -1083,17 +1074,6 @@ function parseVTT(raw){
         return `${idLine}${e.timeLine}\n${textBlock}`;
       }).join('\n\n');
       return { content: 'WEBVTT\n\n'+body+'\n', isBinary:false };
-    },
-    rebuildStudy: (main, top) => {
-      const out = [];
-      entries.forEach(e=>{
-        const tm = /^\s*(\S+\s*-->\s*\S+)/.exec(e.timeLine);
-        if (top[e.id] && tm) out.push(`${tm[1]} line:0\n${top[e.id].trim()}`);
-        out.push(`${e.cueId ? e.cueId+'\n' : ''}${e.timeLine}\n${main[e.id]!==undefined ? main[e.id] : e.text}`);
-      });
-      const body = out.join('\n\n');
-      const style = /<c[.\w]*\.gloss/.test(body) ? 'STYLE\n::cue(.gloss) { font-size: 75%; }\n::cue(.glossi) { font-size: 65%; }\n\n' : '';
-      return 'WEBVTT\n\n'+style+body+'\n';
     },
     rebuildMulti: async (transList) => {
       const body = entries.map(e=>{
@@ -3400,8 +3380,45 @@ function formatSenses(groups, opts, withWord){
 }
 
 /* ---- 자막 블록들 → { translations(블록id→출력텍스트), rows(단어목록), stats } ---- */
-// SRT <font size> 값. 플레이어 기본 자막 크기(대개 16~18 기준)보다 작게.
-const GLOSS_SIZES = { small:{below:12, inline:10}, smaller:{below:10, inline:8}, large:{below:14, inline:12}, none:{} };
+// 단어 학습 결과는 ASS 로 낸다 (SRT 의 <font size> 는 플레이어가 잘 안 먹음). 크기는 원문 대비 비율.
+const ASS_FONT = 'Malgun Gothic', ASS_SIZE = 60, ASS_TOP_SIZE = 52; // 1920x1080 기준
+const ASS_GLOSS_COLOR = '&H79D4F2&'; // #f2d479 (ASS 는 BGR 순서)
+const GLOSS_SIZES = { small:{below:0.72, inline:0.6}, smaller:{below:0.6, inline:0.5}, large:{below:0.85, inline:0.72}, none:{below:1, inline:1} };
+function assTime(t){
+  const m = /(?:(\d+):)?(\d+):(\d+)[,.](\d{1,3})/.exec(t||'');
+  if (!m) return null;
+  const cs = Math.round(((Number(m[1]||0)*3600 + Number(m[2])*60 + Number(m[3]))*1000 + Number(m[4].padEnd(3,'0'))) / 10);
+  const two = n => String(n).padStart(2,'0');
+  return `${Math.floor(cs/360000)}:${two(Math.floor(cs/6000)%60)}:${two(Math.floor(cs/100)%60)}.${two(cs%100)}`;
+}
+// SRT/VTT 태그 → ASS. 원문에 이미 있는 {\an8} 같은 ASS 태그는 그대로 둔다.
+function assText(s, ext){
+  let t = String(s).trim()
+    .replace(/<(\/?)([ibu])(?:\.[^>]*)?>/gi, (_, close, tag)=> `{\\${tag.toLowerCase()}${close?0:1}}`)
+    .replace(/<\/?[a-z][^>]*>|<\d[\d:.]*>/gi, '');
+  if (ext==='vtt') t = t.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&nbsp;/g,' ').replace(/&amp;/g,'&');
+  return t.replace(/\r?\n/g, '\\N');
+}
+// blocks 의 시간대로, main=블록id→아래 텍스트, top=블록id→화면 맨 위 번역
+function buildAss(blocks, main, top, ext){
+  const style = (name, size, align) => `Style: ${name},${ASS_FONT},${size},&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,3,1,${align},60,60,45,1`;
+  const lines = [
+    '[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 1920', 'PlayResY: 1080', 'WrapStyle: 0', 'ScaledBorderAndShadow: yes', '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    style('Default', ASS_SIZE, 2), style('Top', ASS_TOP_SIZE, 8), '',
+    '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text'
+  ];
+  blocks.forEach(b=>{
+    const [from, to] = String(b.time||'').split('-->');
+    const start = assTime(from), end = assTime(to);
+    if (!start || !end) return;
+    const event = (name, text) => lines.push(`Dialogue: 0,${start},${end},${name},,0,0,0,,${assText(text, ext)}`);
+    if (top[b.id]) event('Top', top[b.id]);
+    event('Default', main[b.id]!==undefined ? main[b.id] : b.text);
+  });
+  return '\uFEFF' + lines.join('\r\n') + '\r\n';
+}
 const STUDY_TOKEN_RE = /<[^>]*>|\{\\[^}]*\}|([А-Яа-яЁё́]+(?:-[А-Яа-яЁё́]+)*)/g;
 function studyTime(t){
   const m = /(?:(\d+):)?(\d+):(\d+)[,.](\d+)/.exec(t||'');
@@ -3498,14 +3515,10 @@ async function annotateSubtitle(lex, blocks, opts, ext){
   const gap = opts.repeat==='once' ? Infinity : opts.repeat==='always' ? 0 : Number(opts.repeat)*60;
   let shownWords = 0, annotated = 0;
   const paint = s => {
-    const clean = ext==='vtt' ? s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') : s.replace(/[<>]/g,'');
-    const size = (GLOSS_SIZES[opts.glossSize]||{})[opts.layout==='inline' ? 'inline' : 'below'];
-    if (ext==='vtt'){
-      const cls = (opts.color?'.yellow':'') + (size ? (opts.layout==='inline'?'.glossi':'.gloss') : '');
-      return cls ? `<c${cls}>${clean}</c>` : clean;
-    }
-    const attrs = (opts.color?' color="#f2d479"':'') + (size?` size="${size}"`:'');
-    return attrs ? `<font${attrs}>${clean}</font>` : clean;
+    const clean = s.replace(/[<>{}\\]/g,'');
+    const ratio = (GLOSS_SIZES[opts.glossSize]||GLOSS_SIZES.small)[opts.layout==='inline' ? 'inline' : 'below'];
+    // 값 없는 \fs \c 는 스타일 기본값으로 되돌린다 (원문의 기울임 등은 유지)
+    return `{\\fs${Math.round(ASS_SIZE*ratio)}${opts.color ? '\\c'+ASS_GLOSS_COLOR : ''}}${clean}{\\fs${opts.color ? '\\c' : ''}}`;
   };
   for (let bi=0; bi<blocks.length; bi++){
     const b = blocks[bi], now = studyTime(b.time);
@@ -3593,12 +3606,12 @@ async function runStudyJob(file, parsed, slot, onProgress){
     if (slot.topPos==='line' && top[b.id]) text = top[b.id].trim()+'\n'+text;
     main[b.id] = text;
   });
-  const content = parsed.rebuildStudy(main, slot.topPos==='screen' ? top : {});
+  const content = buildAss(parsed.blocks, main, slot.topPos==='screen' ? top : {}, ext);
 
   const suffix = slot.topOn && file.addLangSuffix ? '_'+slot.topLang : '';
   return {
     outputs: [
-      { name: `${file.outputBaseName}_words${suffix}.${ext}`, content },
+      { name: `${file.outputBaseName}_words${suffix}.ass`, content },
       ...(rows.length ? [{ name: `${file.outputBaseName}_단어목록${suffix}.csv`, content: studyCsv(rows) }] : [])
     ],
     summary: `자막 ${parsed.blocks.length}개 중 ${stats.annotated}개에 뜻 ${stats.shownWords}개 (서로 다른 단어 ${rows.length}개, 한국어 뜻 없음 ${rows.filter(r=>!r.hasKo).length}개)`
@@ -3682,15 +3695,15 @@ function studySlotHtml(f, slot, idx){
           ${chk('fallbackEn','한국어 뜻이 없으면 영어 뜻 표시')}
           ${chk('skipNames','인명·지명 빼기')}
           ${chk('posAlways','품사 항상 표시')}
-          ${sel('glossSize','뜻 글자 크기',[['small','작게 (12 / 옆 10)'],['smaller','더 작게 (10 / 옆 8)'],['large','조금 작게 (14 / 옆 12)'],['none','크기 지정 안 함']])}
+          ${sel('glossSize','뜻 글자 크기',[['small','작게 (원문의 72% / 옆 60%)'],['smaller','더 작게 (60% / 옆 50%)'],['large','조금 작게 (85% / 옆 72%)'],['none','원문과 같게']])}
           ${chk('hideBasic',`기본·초급 단어 숨김 (내장 ${LEX_BASIC.size.toLocaleString()}개)`)}
-          ${chk('color','뜻을 노란색으로 (플레이어에 따라 무시됨)')}
+          ${chk('color','뜻을 노란색으로')}
           ${chk('stress','강세 기호 표시')}
           <label>아는 단어 (숨김)<textarea class="textinput" data-st="known" rows="3" placeholder="ложка карандаш" style="resize:vertical;">${escapeHtml(o.known)}</textarea></label>
           <label>내 뜻 (사전보다 우선)<textarea class="textinput" data-st="custom" rows="3" placeholder="한 줄에 하나씩: 단어=뜻" style="resize:vertical;">${escapeHtml(o.custom)}</textarea></label>
         </div>
       </details>
-      <div class="vocab-note" style="margin:0;">사전·단어 설정은 모든 단어 학습 슬롯에 공통입니다.</div>
+      <div class="vocab-note" style="margin:0;">결과는 ASS 파일입니다. 사전·단어 설정은 모든 단어 학습 슬롯에 공통입니다.</div>
     </div>
     <div class="slot-footer">
       <button class="slot-apply-all" title="이 슬롯 설정을 업로드된 다른 자막 파일에도 적용합니다.">⧉ 이 옵션 전체 파일에 적용</button>
